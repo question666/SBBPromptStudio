@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -24,7 +24,8 @@ public sealed partial class MainWindow : Window
     private string _currentCode = "";
     private int _rotation;
 
-    private TextBox _txtPrompt = null!;
+    private readonly Dictionary<string, CheckBox> _facilityOptions = new();
+    private TextBlock _layoutSummary = null!;
     private TextBox _txtName = null!;
     private TextBox _txtCategory = null!;
     private TextBox _txtLibDir = null!;
@@ -83,7 +84,7 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "SBB Prompt Studio 1.9 — 独立蓝图生成器（MuMu）";
+        Title = "SBB Prompt Studio 2.0.9 — 独立蓝图生成器（MuMu）";
         Width = 1580; Height = 960;
         MinWidth = 1340; MinHeight = 820;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -468,9 +469,11 @@ public sealed partial class MainWindow : Window
             string bid = _currentCompact.Types[(int)r[0] - 1];
             if (bid == "PalBoxV2") palbox++;
         }
+        var review = BaseReview.Inspect(_currentCompact);
+        _lblStats.ToolTip = review.Count == 0 ? null : string.Join(Environment.NewLine, review);
         other -= palbox;
         int stairCnt = _currentCompact.Buildings.Count(r => { string b = _currentCompact.Types[(int)r[0] - 1]; return Catalog.Data.Items.TryGetValue(b, out var ci) && ci.Role == "stairs"; });
-        _lblStats.Text = $"建筑件数：{_currentCompact.Buildings.Count}（楼梯 {stairCnt} 段，帕鲁终端 {palbox}）   |   部件种类：{_currentCompact.Types.Count}   |   连接关系：{_currentCompact.Connections.Count}   |   锚点序号：{_currentCompact.Anchor}\n" +
+        _lblStats.Text = (review.Count > 0 ? $"建造提示 {review.Count}（悬停查看） · " : "") + $"建筑件数：{_currentCompact.Buildings.Count}（楼梯 {stairCnt} 段，帕鲁终端 {palbox}）   |   部件种类：{_currentCompact.Types.Count}   |   连接关系：{_currentCompact.Connections.Count}   |   锚点序号：{_currentCompact.Anchor}\n" +
                          $"蓝图码长度：{_currentCode.Length} 字符" + (_currentCompact.Paints.Count > 0 ? $"   |   涂色构件：{_currentCompact.Paints.Count} 件" : "") + (_manualEdited ? "   |   已进行手动调整（点复制不会丢失）" : "");
         RefreshPartsList();
         UpdatePreviewOnly();
@@ -594,13 +597,8 @@ public sealed partial class MainWindow : Window
         leftGrid.Children.Add(leftScroll);
 
         var leftStack = _panelHouse;
-        leftStack.Children.Add(MakeLabel("提示词描述（支持「层高3格」「无楼梯」「红墙蓝顶」「粉色小房子」）", true, TextMain));
-        _txtPrompt = MakeTextBox("5x4 两层石屋 层高3格 带窗 露台围栏 帕鲁终端 平顶", 58, true);
-        leftStack.Children.Add(_txtPrompt);
-        leftStack.Children.Add(MakeButton("解析提示词到参数", AccentBlue, ParsePromptClick));
-
         leftStack.Children.Add(MakeLabel("建筑结构", true, TextMain));
-        var stylePresetWrap = new WrapPanel { Margin = new Thickness(0, 2, 0, 4) };
+        _galleryButton = MakeButton("选模板", AccentBlue, OpenGallery);
         static BuildParams Landmark(string name, string style, string material, int w, int d) =>
             new() { Name = name, Style = style, Material = material, W = w, D = d, Floors = 2, FloorHeightGrids = 2, Stairs = true, Windows = true };
         var stylePresets = new (string Label, BuildParams P)[]
@@ -615,9 +613,11 @@ public sealed partial class MainWindow : Window
             ("八角灯楼", Landmark("八角灯楼", "lantern", "stone", 9, 9)),
             ("舰艏大厅", Landmark("舰艏大厅", "prow", "metal", 9, 10)),
             ("蝶翼馆", new BuildParams { Name = "蝶翼馆", Style = "butterfly", Material = "sf", W = 10, D = 9, Floors = 1, FloorHeightGrids = 2 }),
-            ("三湾船坞", Landmark("三湾船坞", "harbor", "wood", 10, 9)),
+            ("环形竞技场", new BuildParams { Name = "环形竞技场", Style = "arena", Material = "stone", W = 10, D = 9, Floors = 3, FloorHeightGrids = 1 }),
+            ("天守阁", new BuildParams { Name = "天守阁", Style = "pagoda", Material = "japanese", W = 9, D = 9, Floors = 4, FloorHeightGrids = 2, Roof = "pyramid" }),
+            ("星环基地", Landmark("星环基地", "station", "sf", 10, 10)),
         };
-        foreach (var (label, bp) in stylePresets)
+        foreach (var (label, bp) in stylePresets.Concat(PlanTemplates.Presets.Values.Select(p => (p.Name,p))))
         {
             var captured = bp;
             var sb = MakeButton(label, CardBg, () =>
@@ -629,9 +629,25 @@ public sealed partial class MainWindow : Window
             sb.Width = 150;
             sb.Margin = new Thickness(0, 2, 5, 2);
             _templateButtons[bp.Style] = sb;
-            stylePresetWrap.Children.Add(sb);
+            _galleryItems[bp.Style] = bp;
         }
-        leftStack.Children.Add(stylePresetWrap);
+        leftStack.Children.Add(_galleryButton);
+        var options = new WrapPanel();
+        void AddOption(string id, string label)
+        {
+            var box = MakeCheckBox(label, true);
+            box.Margin = new Thickness(0, 3, 12, 3);
+            box.Click += (_, _) => Regenerate();
+            _facilityOptions.Add(id, box);
+            options.Children.Add(box);
+        }
+        string[] labels = { "作业流水线", "帕鲁球流水线", "武器流水线" };
+        for (int i = 0; i < labels.Length; i++) AddOption(BaseLayout.Lines[i], labels[i]);
+        foreach (var item in BaseLayout.Equipment) AddOption(item.Id, item.Label);
+        leftStack.Children.Add(new Expander { Header = "首层设施与家具", Foreground = TextMain,
+            Content = options, IsExpanded = true });
+        _layoutSummary = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = TextSub, FontSize = 12 };
+        leftStack.Children.Add(_layoutSummary);
 
         leftStack.Children.Add(MakeLabel("蓝图名称", true, TextMain));
         _txtName = MakeTextBox(_params.Name);
@@ -672,6 +688,11 @@ public sealed partial class MainWindow : Window
         _chkWindows = MakeCheckBox("带窗户（二层及非门侧开窗）", true);
         _chkFence = MakeCheckBox("顶层露台围栏", false);
         _chkPalbox = MakeCheckBox("内置帕鲁终端（放一楼）", false);
+        foreach (var option in new[] { _chkWindows, _chkFence, _chkPalbox })
+        {
+            option.Checked += (_,_) => { if (!_suppress) Regenerate(); };
+            option.Unchecked += (_,_) => { if (!_suppress) Regenerate(); };
+        }
         leftStack.Children.Add(_chkWindows);
         leftStack.Children.Add(_chkFence);
         leftStack.Children.Add(_chkPalbox);
@@ -784,6 +805,7 @@ public sealed partial class MainWindow : Window
         _chkGhostRoof = new CheckBox { Content = "透视屋顶(查看室内家具)", IsChecked = false, Foreground = TextMain, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), FontSize = 12.5 };
         _chkGhostRoof.Checked += (_, _) => UpdatePreviewOnly();
         _chkGhostRoof.Unchecked += (_, _) => UpdatePreviewOnly();
+        centerBtns.Children.Add(MakeSizedButton("基地规划 · 覆盖 / 分区", AccentBlue, OpenLayout, 165));
         centerBtns.Children.Add(_chkGhostRoof);
         Grid.SetRow(centerBtns, 2);
         centerGrid.Children.Add(centerBtns);
@@ -942,42 +964,17 @@ public sealed partial class MainWindow : Window
         return b;
     }
 
-    private void ParsePromptClick()
-    {
-        try
-        {
-            var extra = BuildParams.ParsePrompt(_txtPrompt.Text);
-            if (extra.Count == 0)
-            {
-                SetStatus("提示词中未识别到明确参数，可继续手动调参。支持如「4x3 三层玻璃房 尖顶 带窗 围栏 终端」。", true);
-                return;
-            }
-            var paintExtra = PaintHelper.ParsePrompt(_txtPrompt.Text);
-            if (paintExtra.Count > 0)
-            {
-                if (paintExtra.TryGetValue("paint_enabled", out var pe)) _paintScheme.Enabled = Convert.ToBoolean(pe);
-                if (paintExtra.TryGetValue("wall_color24", out var wc)) _paintScheme.WallColor24 = Convert.ToInt32(wc);
-                if (paintExtra.TryGetValue("roof_color24", out var rc)) _paintScheme.RoofColor24 = Convert.ToInt32(rc);
-                if (paintExtra.TryGetValue("foundation_color24", out var fc)) _paintScheme.FoundationColor24 = Convert.ToInt32(fc);
-                if (_chkPaintEnabled != null) _chkPaintEnabled.IsChecked = _paintScheme.Enabled;
-            }
-            var merged = BuildParams.Merge(ReadControlsToParams(), extra);
-            LoadParamsToControls(merged);
-            Regenerate();
-            SetStatus($"已解析并合并 {extra.Count} 项参数到面板" + (paintExtra.Count > 0 ? "（含涂色方案）" : "") + "。", false);
-        }
-        catch (Exception ex)
-        {
-            SetStatus("解析失败：" + ex.Message, true);
-        }
-    }
-
     private void LoadParamsToControls(BuildParams p)
     {
         _suppress = true;
         try
         {
             _params = BuildParams.Normalize(p);
+            bool plan = PlanTemplates.Presets.ContainsKey(_params.Style);
+            _sldW.Maximum = _sldD.Maximum = plan ? 12 : 10;
+            _sldW.IsEnabled = _sldD.IsEnabled = !plan;
+            _galleryButton.Content = $"选模板   ·   {(_galleryItems.TryGetValue(_params.Style,out var item) ? item.Name : _params.Name)}   ▾";
+            _sldFloors.Maximum = 8;
             _sldW.Minimum = _sldD.Minimum = 1;
             _txtName.Text = _params.Name;
             _sldW.Value = _params.W; _lblW.Text = _params.W.ToString();
@@ -988,9 +985,11 @@ public sealed partial class MainWindow : Window
             _selectedStyle = _params.Style;
             foreach (var (style, button) in _templateButtons)
                 button.Background = style == _selectedStyle ? AccentBlue : CardBg;
-            bool landmark = _selectedStyle is "cloister" or "citadel" or "basilica" or "lantern" or "prow" or "butterfly" or "harbor" or "sea_keep";
+            bool landmark = plan || _selectedStyle is "arena" or "pagoda" or "cloister" or "citadel" or "basilica" or "lantern" or "prow" or "butterfly" or "station" or "harbor" or "sea_keep";
             _sldW.Minimum = _sldD.Minimum = landmark ? 7 : 1;
-            _cbAnchor.IsEnabled = _cbDoor.IsEnabled = _chkPalbox.IsEnabled = _chkFence.IsEnabled = !landmark;
+            _cbDoor.ToolTip = landmark ? "旋转整栋建筑，使主入口朝向所选方位。左右朝向会交换宽深。" : "选择大门所在边";
+            _sldFloors.Maximum = _selectedStyle == "arena" ? 3 : 8;
+            _sldFloorH.IsEnabled = _cbRoof.IsEnabled = _chkWindows.IsEnabled = _selectedStyle != "arena";
             _chkStairs.Content = landmark ? "自动布置楼梯与楼板开口" : "每层之间自动建双排加宽楼梯（楼板自动留洞）";
             SelectTag(_cbMaterial, _params.Material);
             SelectTag(_cbDoor, _params.DoorSide);
@@ -1030,7 +1029,12 @@ public sealed partial class MainWindow : Window
         {
             _params = ReadControlsToParams();
             if (_lblFloorHInfo != null)
-                _lblFloorHInfo.Text = _params.Style == "sea_keep"
+                _lblFloorHInfo.Text = PlanTemplates.Presets.ContainsKey(_params.Style)
+                    ? "分层模板 · 固定 12×12 网格。层数调整最高层，其余区域按比例升降。"
+                    : _params.Style == "arena" ? "宽深含看台，短边 7–8 格最多 2 级，9–10 格最多 3 级。南北入口，东西楼梯。"
+                    : _params.Style == "pagoda" ? "每层向内收进，四面外挑一格古石檐。中央楼梯贯通各层。"
+                    : _params.Style == "station" ? "四角停靠舱、玻璃连廊和中央指挥厅。"
+                    : _params.Style == "sea_keep"
                     ? "宽 7 / 8–9 / 10 对应小、中、大八庭堡，深度调节主塔半径。层数控制主塔层数。"
                     : _params.Style is "lantern" or "prow" or "butterfly"
                     ? "斜边建筑 · 三角地基与楼板对齐。开启窗户可拼接正反三角墙。和风材质的三角屋顶采用木材。"
@@ -1042,6 +1046,17 @@ public sealed partial class MainWindow : Window
             // Re-apply user-added extra buildings so changing house size/material does not drop them
             foreach (var ex in _extraItems)
                 BlueprintEditor.AddItem(_currentCompact, ex.Bid, ex.Lx, ex.Ly, ex.Lz, ex.YawDeg);
+            _layoutSummary.Text = "";
+            var selected = _facilityOptions.Where(pair => pair.Value.IsChecked == true)
+                .Select(pair => pair.Key).ToHashSet();
+            if (selected.Count > 0)
+            {
+                var layout = new BaseLayout(_currentCompact, 35, false,
+                    BaseLayout.Lines.Select(selected.Contains).ToArray(), 0, 0, selected);
+                _currentCompact = layout.Result;
+                _layoutSummary.Text = (layout.Virtual ? "无终端，按虚拟中心规划。 " : "") +
+                    "首层已放置 / 目标（空间不足时跳过）\n" + string.Join("  ", layout.Summary);
+            }
             if (_params.Style != "sea_keep" || _paintScheme.Enabled)
                 PaintHelper.ApplyScheme(_currentCompact, _paintScheme);
             _manualEdited = false;
@@ -1189,7 +1204,8 @@ public sealed partial class MainWindow : Window
             _manualEdited = true;
             _extraItems.Clear();
             RefreshPartsList();
-            _lblStats.Text = $"已导入码解析成功：建筑件数 {c.Buildings.Count}，部件种类 {c.Types.Count}，连接数 {c.Connections.Count}，锚点序号 {c.Anchor}，涂色构件 {c.Paints.Count} 件，码长 {code.Length} 字符";
+            _lblStats.ToolTip = string.Join(Environment.NewLine, BaseReview.Inspect(c));
+        _lblStats.Text = $"已导入码解析成功：建筑件数 {c.Buildings.Count}，部件种类 {c.Types.Count}，连接数 {c.Connections.Count}，锚点序号 {c.Anchor}，涂色构件 {c.Paints.Count} 件，码长 {code.Length} 字符";
             UpdatePreviewOnly();
             SetStatus($"已成功解析并预览该蓝图码（含涂色 {c.Paints.Count} 件）{hint}；可直接复制回剪贴板或导出。", false);
         }
@@ -1303,6 +1319,7 @@ public sealed partial class MainWindow : Window
         _manualEdited = true;
         _extraItems.Clear();
         RefreshPartsList();
+        _lblStats.ToolTip = string.Join(Environment.NewLine, BaseReview.Inspect(c));
         _lblStats.Text = $"已导入码解析成功：建筑件数 {c.Buildings.Count}，部件种类 {c.Types.Count}，连接数 {c.Connections.Count}，锚点序号 {c.Anchor}，涂色构件 {c.Paints.Count} 件，码长 {code.Length} 字符";
         UpdatePreviewOnly();
     }
@@ -1326,7 +1343,7 @@ public sealed partial class MainWindow : Window
         var sp = new StackPanel();
         sp.Children.Add(MakeLabel("官方组件涂色（v1.4.0 新功能）", true, TextMain));
         _chkPaintEnabled = MakeCheckBox("对当前蓝图应用下方配色方案（自动跳过不可涂组件）", _paintScheme.Enabled);
-        _chkPaintEnabled.Checked += (_, _) => { _paintScheme.Enabled = true; ApplyPaintSchemeLive(); };
+        _chkPaintEnabled.Checked += (_, _) => { _paintScheme.Enabled = true; if (!_changingSlot) ApplyPaintSchemeLive(); };
         _chkPaintEnabled.Unchecked += (_, _) => { _paintScheme.Enabled = false; ApplyPaintSchemeLive(); };
         sp.Children.Add(_chkPaintEnabled);
 
@@ -1345,7 +1362,7 @@ public sealed partial class MainWindow : Window
                 BorderBrush = new SolidColorBrush(Color.FromRgb(0x55, 0x62, 0x72)), BorderThickness = new Thickness(1),
                 ToolTip = $"{name} #{hex}（点击涂到当前选中的颜色槽位）", Cursor = System.Windows.Input.Cursors.Hand,
             };
-            b.Click += (_, _) => SetSlotColor(_paintScheme, SelectedTag(_cbPaintSlot), col24);
+            b.Click += (_, _) => ApplySlot(col24);
             swWrap.Children.Add(b);
         }
         sp.Children.Add(swWrap);
@@ -1358,10 +1375,10 @@ public sealed partial class MainWindow : Window
         hexRow.Children.Add(_txtPaintHex);
         hexRow.Children.Add(MakeSizedButton("应用此色到槽位", AccentBlue, () =>
         {
-            try { SetSlotColor(_paintScheme, SelectedTag(_cbPaintSlot), PaintHelper.ParseHexColor(_txtPaintHex.Text)); }
+            try { ApplySlot(PaintHelper.ParseHexColor(_txtPaintHex.Text)); }
             catch (Exception ex) { SetStatus("颜色输入无效：" + ex.Message, true); }
         }, 125, 26));
-        hexRow.Children.Add(MakeSizedButton("清空此槽", CardBg, () => ClearSlotColor(_paintScheme, SelectedTag(_cbPaintSlot)), 85, 26));
+        hexRow.Children.Add(MakeSizedButton("清空此槽", CardBg, () => ApplySlot(null), 85, 26));
         sp.Children.Add(hexRow);
 
         sp.Children.Add(MakeLabel("一键配色方案（仅涂官方可涂件）：", true, TextSub));
@@ -1374,11 +1391,56 @@ public sealed partial class MainWindow : Window
         }
         sp.Children.Add(presetWrap);
 
-        _lblPaintInfo = new TextBlock { Foreground = TextSub, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0), Text = "官方可涂范围：收纳 30 件 + 木/石/金属/玻璃/古石/科幻 6 套建造 121 件（和风与设施不可涂）。提示词可写「红墙蓝顶」「粉色小房子」。" };
+        _lblPaintInfo = new TextBlock { Foreground = TextSub, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0), Text = "官方可涂范围：收纳 30 件 + 木/石/金属/玻璃/古石/科幻 6 套建造 121 件（和风与设施不可涂）。" };
         sp.Children.Add(_lblPaintInfo);
         box.Child = sp;
         parent.Children.Add(box);
         SyncHexFromSlot();
+    }
+
+    private bool _changingSlot;
+    internal void ApplySlot(int? value)
+    {
+        string slot = SelectedTag(_cbPaintSlot);
+        if (value.HasValue) SetSlotColor(_paintScheme, slot, value.Value);
+        else ClearSlotColor(_paintScheme, slot);
+        SyncHexFromSlot();
+        if (value.HasValue)
+        {
+            _changingSlot = true;
+            try { _chkPaintEnabled.IsChecked = true; }
+            finally { _changingSlot = false; }
+        }
+        if (_currentCompact == null) return;
+        var c = _currentCompact;
+        var colors = new Dictionary<int,int>();
+        foreach (var entry in c.Paints) colors[entry[0]] = entry[1];
+        int matched = 0, changed = 0;
+        for (int i=0; i<c.Buildings.Count; i++)
+        {
+            if (!PaintHelper.IsPaintableIndex(c,i+1)) continue;
+            string group = PaintHelper.GroupOf(Catalog.Data.Items[c.Types[(int)c.Buildings[i][0]-1]]);
+            if ((group == "other" ? "storage" : group) != slot) continue;
+            matched++;
+            if (value == null)
+            {
+                if (colors.Remove(i+1)) changed++;
+            }
+            else if (!colors.TryGetValue(i+1,out int old) || old != value.Value)
+            {
+                colors[i+1] = value.Value;
+                changed++;
+            }
+        }
+        if (changed > 0)
+        {
+            _undoPaint.Add(c.Paints);
+            if (_undoPaint.Count>40) _undoPaint.RemoveAt(0);
+            _redoPaint.Clear();
+            CommitPaint(colors.OrderBy(pair=>pair.Key).Select(pair=>new[]{pair.Key,pair.Value}).ToList());
+        }
+        string label = value.HasValue ? PaintHelper.ToHex(value.Value) : "已清空";
+        SetStatus($"槽位 {label}，匹配 {matched} 件可涂构件，更新 {changed} 件。",false);
     }
 
     private static void SetSlotColor(HousePaintScheme s, string slot, int col24)
@@ -1489,7 +1551,7 @@ public sealed partial class MainWindow : Window
         parent.Children.Add(btnRow);
 
         parent.Children.Add(MakeLabel("视角类型 · 环海截图可手动选择八庭堡拟合", false, TextSub));
-        _cbRefViewMode = MakeComboBox(("自动识别（立面 / 平面 / 环海八庭堡）", "auto"), ("环海八庭堡（截图拟合）", "sea_keep"), ("正面外观图（单栋房屋）", "elevation"), ("俯视平面布局图（多建筑/基地平面图）", "plan"));
+        _cbRefViewMode = MakeComboBox(("自动识别（立面 / 平面 / 环海八庭堡）", "auto"), ("分层高度图（12×12 灰阶）", "heightmap"), ("环海八庭堡（截图拟合）", "sea_keep"), ("正面外观图（单栋房屋）", "elevation"), ("俯视平面布局图（多建筑/基地平面图）", "plan"));
         _cbRefViewMode.SelectionChanged += (_, _) => { if (_refBitmap != null) AnalyzeReferenceOnly(); };
         parent.Children.Add(_cbRefViewMode);
         AddRefSliderRow(parent, "层数覆盖（0=按图自动估算）", 0, 6, 0, out _sldRefFloors, out _lblRefFloors);
@@ -1747,6 +1809,7 @@ public sealed partial class MainWindow : Window
         _lblStatus.Foreground = isError ? new SolidColorBrush(Color.FromRgb(0xFF, 0x8A, 0x8A)) : new SolidColorBrush(Color.FromRgb(0x7E, 0xE8, 0xB5));
     }
 }
+
 
 
 

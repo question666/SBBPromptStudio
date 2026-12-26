@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 using System.Windows.Media;
 
 namespace SBBPromptStudioApp;
@@ -36,7 +36,7 @@ public static class PlanReconstructor
         bool[,] built, bool[,] water, bool[,] accent,
         string material, int floors, int floorHeightGrids, string roofMode,
         int wallColor24, int roofColor24, int foundationColor24, int waterColor24, int accentColor24, int[,]? extraCourses = null, bool windows = true, bool trim = false, bool storeys = false, bool stairs = false,
-        Dictionary<(int i, int j), int>? cuts = null, bool lantern = false)
+        Dictionary<(int i, int j), int>? cuts = null, bool lantern = false, string detail = "")
     {
         if (width < 2 || depth < 2) throw new ArgumentException("平面网格尺寸过小");
         int subW = Math.Clamp(floorHeightGrids, 1, 6);
@@ -216,7 +216,15 @@ public static class PlanReconstructor
                         else if (windows && isGroundCourse) bid = windowId;
 
                         double[] q = ed.Yaw90 ? QYaw90 : QIdent;
-                        bool split = cuts != null && windows && !isDoor && !nbBuilt && s == 0;
+                        if (detail == "station" && !isDoor && windows && (i == 1 || i == width-2 || j == 1 || j == depth-2))
+                            bid = Canon("Glass_wall");
+                        if (detail == "cloister" && nbCourses == 0 && s == 0 && (i == 1 || i == width-2) && ed.Dx != 0)
+                            bid = doorId;
+                        // Split decorative panel (triangle wall + reverse glass pane) goes on the TOP course only.
+                        // Both halves are classified support_terminal by SBB's router, so nothing may be stacked on
+                        // them: a ground-course split would block the whole wall column above it from unlocking
+                        // (SBB then defers the walls, or unlocks them from the slab above, producing inverted waves).
+                        bool split = false; // triangle-wall split replaces a structural wall with support_terminal pieces, which blocks the support gate; disabled
                         int widx = Add(split ? panel : bid, lx, ly, z, q);
                         wallAt[(s, ek, i, j)] = widx;
                         PaintPiece(widx, wallColor24);
@@ -251,7 +259,7 @@ public static class PlanReconstructor
                             ? (start.i + step, start.j + side)
                             : (start.i + side, start.j + step);
                         bool Inside((int i, int j) p) => p.i >= 0 && p.i < width &&
-                            p.j >= 0 && p.j < depth && built[p.i, p.j] && !IsCut(p.i,p.j);
+                            p.j >= 0 && p.j < depth && built[p.i, p.j] && coursesOf[p.i,p.j] >= wingCourses && !IsCut(p.i,p.j);
                         int length = Math.Max(3, subW + 1);
                         var path = Enumerable.Range(0, length);
                         if (!path.All(k => Inside(At(k, 0)))) continue;
@@ -276,6 +284,7 @@ public static class PlanReconstructor
                 var slab = new Dictionary<(int i, int j), int>();
                 foreach (var pos in cells)
                 {
+                    if (coursesOf[pos.i,pos.j] <= level * subW) continue;
                     if (stairs && pos == flight[offset + subW - 1]) continue;
                     slab[pos] = Add(IsCut(pos.i,pos.j) ? triRoof : roofId, (pos.i - ai) * GRID, (pos.j - aj) * GRID, z, Rotation(pos.i,pos.j));
                     if (diagonalAt.TryGetValue((pos.i,pos.j,level * subW - 1), out int lower))
@@ -309,6 +318,18 @@ public static class PlanReconstructor
                 if (diagonalAt.TryGetValue((i,j,coursesOf[i,j]-1), out int last))
                     Both(last, ridx, 8, "101", "100", 13, "100", "101");
                 PaintPiece(ridx, roofColor24);
+                if (detail == "citadel" && !usePyramid && j < 3 && (i < 3 || i >= width-3))
+                {
+                    int localX = i < 3 ? i : i - (width-3);
+                    foreach (var edge in Edges.Values)
+                    {
+                        if (localX+edge.Dx is >= 0 and <= 2 && j+edge.Dy is >= 0 and <= 2) continue;
+                        string parapet = (localX+j)%2==0 ? wallId : Canon(Catalog.Pick(material,"fence") ?? "Ancient_Fence");
+                        Add(parapet,lx+edge.Dx*EDGE,ly+edge.Dy*EDGE,z,edge.Yaw90 ? QYaw90 : QIdent);
+                    }
+                }
+                if (detail == "basilica" && !usePyramid && coursesOf[i,j] == maxCourses)
+                    Add(Canon("Glass_PyramidRoof"),lx,ly,z,QIdent);
             }
 
         if (lantern)
@@ -351,6 +372,9 @@ public static class PlanReconstructor
             maxCourses = top;
         }
         compact.Paints = paintMap.OrderBy(kv => kv.Key).Select(kv => new[] { kv.Key, kv.Value }).ToList();
+        // Rewrite saved connections to native connector adjacency (no upper-wall-to-ground shortcuts,
+        // real slab/wall/pillar stacking) so SBB's support gate can schedule every wave.
+        NativeLinks.Rebuild(compact);
         var (ok, err) = Generator.Validate(compact);
         if (!ok) throw new InvalidOperationException("平面重建蓝图校验未通过：" + err);
 
@@ -427,6 +451,7 @@ public static class PlanReconstructor
         return Math.Abs(r) < 0.0005 ? 0 : r;
     }
 }
+
 
 
 

@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -148,17 +148,9 @@ public static partial class Program
         return clean;
     }
 
-    private static HousePaintScheme BuildPaintScheme(string? prompt, string? paintSpec)
+    private static HousePaintScheme BuildPaintScheme(string? paintSpec)
     {
         var scheme = new HousePaintScheme();
-        if (!string.IsNullOrWhiteSpace(prompt))
-        {
-            var pe = PaintHelper.ParsePrompt(prompt);
-            if (pe.TryGetValue("paint_enabled", out var en)) scheme.Enabled = Convert.ToBoolean(en);
-            if (pe.TryGetValue("wall_color24", out var wc)) scheme.WallColor24 = Convert.ToInt32(wc);
-            if (pe.TryGetValue("roof_color24", out var rc)) scheme.RoofColor24 = Convert.ToInt32(rc);
-            if (pe.TryGetValue("foundation_color24", out var fc)) scheme.FoundationColor24 = Convert.ToInt32(fc);
-        }
         if (!string.IsNullOrWhiteSpace(paintSpec))
         {
             foreach (var part in paintSpec.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
@@ -187,17 +179,16 @@ public static partial class Program
 
     private static Dictionary<string, object?> CliBuild(CliArgs ca)
     {
-        string? prompt = ca.Get("prompt");
+        if (ca.Get("prompt") != null) throw new InvalidOperationException("请使用 --params 或 --image");
         string? paramsSpec = ca.Get("params");
-        if (string.IsNullOrWhiteSpace(prompt) && string.IsNullOrWhiteSpace(paramsSpec))
-            throw new InvalidOperationException("--cli-build 需要提供 --prompt 或 --params");
+        string? imagePath = ca.Get("image");
+        if (imagePath == null && string.IsNullOrWhiteSpace(paramsSpec))
+            throw new InvalidOperationException("--cli-build 需要提供 --image 或 --params");
 
         var extraParams = string.IsNullOrWhiteSpace(paramsSpec)
             ? new Dictionary<string, object>()
             : ParseParamsDict(paramsSpec);
         var p = new BuildParams();
-        if (!string.IsNullOrWhiteSpace(prompt))
-            p = BuildParams.Merge(p, BuildParams.ParsePrompt(prompt));
         var mergeDict = extraParams.Where(kv => !kv.Key.StartsWith("__", StringComparison.Ordinal)).ToDictionary(kv => kv.Key, kv => kv.Value);
         if (mergeDict.Count > 0)
             p = BuildParams.Merge(p, mergeDict);
@@ -209,10 +200,20 @@ public static partial class Program
         if (!string.IsNullOrWhiteSpace(cliName)) p.Name = cliName;
         p = BuildParams.Normalize(p);
 
-        var scheme = BuildPaintScheme(prompt, ca.Get("paint"));
-        var res = Generator.Build(p);
+        var scheme = BuildPaintScheme(ca.Get("paint"));
+        BuildResult res;
+        if (imagePath != null)
+        {
+            var image = new System.Windows.Media.Imaging.BitmapImage(new Uri(Path.GetFullPath(imagePath)));
+            var generated = ReferenceImageAnalyzer.GenerateApproximate(image, p.Name,
+                viewMode: ca.Get("view") ?? "auto", overrides: mergeDict);
+            p = generated.Params;
+            res = generated.Result;
+            if (anObj is string corner) Generator.SetEdgeAnchor(res.Compact, corner);
+        }
+        else res = Generator.Build(p);
         var compact = res.Compact;
-        if (p.Style != "sea_keep" || scheme.Enabled || ca.Get("paint") != null) PaintHelper.ApplyScheme(compact, scheme);
+        if ((imagePath == null && (p.Style != "sea_keep" || scheme.Enabled)) || ca.Get("paint") != null) PaintHelper.ApplyScheme(compact, scheme);
         var (ok, err) = Generator.Validate(compact);
         if (!ok) throw new InvalidOperationException("Generator.Validate 未通过: " + err);
 
@@ -228,6 +229,7 @@ public static partial class Program
             string safe = string.Concat(p.Name.Select(ch => Path.GetInvalidFileNameChars().Contains(ch) || char.IsControl(ch) ? '_' : ch)).Trim('.', ' ');
             if (safe.Length == 0) safe = "blueprint";
             if (safe.Length > 40) safe = safe[..40];
+            if (ca.HasFlag("preview")) PreviewRenderer.SavePng(compact, 0, Path.Combine(outDir, safe + ".png"));
             txtPath = Path.Combine(outDir, safe + ".blueprint.txt");
             File.WriteAllText(txtPath, code + "\n", new UTF8Encoding(false));
         }
@@ -240,6 +242,7 @@ public static partial class Program
             ["code_length"] = code.Length,
             ["compact"] = CompactAsElement(compact),
             ["buildings"] = res.BuildingCount,
+            ["base_review"] = BaseReview.Inspect(res.Compact),
             ["types"] = res.TypeCount,
             ["connections"] = res.ConnectionCount,
             ["paints"] = compact.Paints.Count,
@@ -300,6 +303,7 @@ public static partial class Program
             string safe = string.Concat(name.Select(ch => Path.GetInvalidFileNameChars().Contains(ch) || char.IsControl(ch) ? '_' : ch)).Trim('.', ' ');
             if (safe.Length == 0) safe = "blueprint";
             if (safe.Length > 40) safe = safe[..40];
+            if (ca.HasFlag("preview")) PreviewRenderer.SavePng(compact, 0, Path.Combine(outDir, safe + ".png"));
             txtPath = Path.Combine(outDir, safe + ".blueprint.txt");
             File.WriteAllText(txtPath, rawCode + "\n", new UTF8Encoding(false));
         }
@@ -343,6 +347,7 @@ public static partial class Program
             string safe = string.Concat(name.Select(ch => Path.GetInvalidFileNameChars().Contains(ch) || char.IsControl(ch) ? '_' : ch)).Trim('.', ' ');
             if (safe.Length == 0) safe = "blueprint";
             if (safe.Length > 40) safe = safe[..40];
+            if (ca.HasFlag("preview")) PreviewRenderer.SavePng(compact, 0, Path.Combine(outDir, safe + ".png"));
             txtPath = Path.Combine(outDir, safe + ".blueprint.txt");
             File.WriteAllText(txtPath, code + "\n", new UTF8Encoding(false));
         }
@@ -370,10 +375,10 @@ public static partial class Program
         return new Dictionary<string, object?>
         {
             ["ok"] = true,
-            ["version"] = "1.9.0",
+            ["version"] = "2.0.8",
             ["engine"] = "SBBPromptStudio desktop headless CLI (Generator + PaintHelper + Pwb9Codec + LibraryWriter)",
             ["commands"] = new[] { "--cli-build", "--cli-code", "--cli-encode", "--cli-capabilities", "--cli-selftest" },
-            ["styles"] = new[] { "classic", "modern", "colonnade", "sea_keep", "lantern", "prow", "butterfly", "harbor", "cloister", "citadel", "basilica" },
+            ["styles"] = new[] { "classic", "modern", "colonnade", "sea_keep", "lantern", "prow", "butterfly", "station", "arena", "pagoda", "cloister", "citadel", "basilica" }.Concat(PlanTemplates.Presets.Keys).ToArray(),
             ["materials"] = new[] { "wood", "stone", "metal", "ancient", "glass", "japanese", "sf" },
             ["catalog_item_count"] = items.Count,
             ["official_paintable_count"] = items.Values.Count(x => x.Paintable),
@@ -413,13 +418,13 @@ public static partial class Program
             }
             passed++;
 
-            // 2. Prompt + paint CLI pipeline end-to-end into temp library (never touches real library)
-            var buildRes = CliBuild(new CliArgs(new[] { "x", "--prompt", "5x4 两层石屋 带窗 露台围栏 蓝墙金顶", "--out-dir", dir, "--save-library", "--library-dir", libDir }));
+            // Template parameters and paint through the temporary library.
+            var buildRes = CliBuild(new CliArgs(new[] { "x", "--params", "{\"w\":5,\"d\":4}", "--paint", "wall=2F63D8,roof=E9C42C", "--out-dir", dir, "--save-library", "--library-dir", libDir }));
             string code1 = (string)buildRes["code"]!;
             if (!(bool)buildRes["library_saved"]!) throw new Exception("save-library did not write");
             var rt = Pwb9Codec.DecodeToCompact(code1);
             if (rt.Buildings.Count != Convert.ToInt32(buildRes["buildings"])) throw new Exception("roundtrip building count mismatch");
-            if (rt.Paints.Count == 0) throw new Exception("prompt paint did not apply paints");
+            if (rt.Paints.Count == 0) throw new Exception("CLI paint did not apply paints");
             passed++;
 
             // 3. CLI encode of raw compact (layout-style) and CLI decode/save
@@ -445,6 +450,7 @@ public static partial class Program
         }
     }
 }
+
 
 
 

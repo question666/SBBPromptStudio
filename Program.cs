@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -53,7 +53,9 @@ public static partial class Program
 
     private static Button? FindButtonByContent(DependencyObject root, string content)
     {
-        if (root is Button b && Equals(b.Content as string, content)) return b;
+        if (root is Button b && (Equals(b.Content as string, content) ||
+            b.Content is StackPanel panel && panel.Children.OfType<TextBlock>()
+                .Any(label => label.Text.TrimStart('✓', ' ') == content))) return b;
         int n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(root);
         for (int i = 0; i < n; i++)
         {
@@ -109,22 +111,35 @@ public static partial class Program
         SaveWindowPng(win, Path.Combine(outDir, "uitest_1_initial.png"), 1580, 960);
 
         // Preset 火柴盒 -> copy -> clipboard changes
-        InvokeButton(win, "火柴盒");
+        void SelectTemplate(string name)
+        {
+            bool selected = false;
+            win.Dispatcher.InvokeAsync(() =>
+            {
+                var gallery = win.OwnedWindows.OfType<Window>().Single(w => w.Title == "选择建筑模板");
+                gallery.UpdateLayout();
+                var tile = FindButtonByContent(gallery, name);
+                if (tile == null) { gallery.Close(); return; }
+                tile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                selected = true;
+            }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            InvokeButton(win, (string)GetField<Button>(win, "_galleryButton").Content);
+            if (!selected) throw new Exception("找不到模板: " + name);
+        }
+        SelectTemplate("火柴盒");
         InvokeButton(win, "生成并复制蓝图码（推荐）");
         string c2 = Clipboard.GetText();
         if (c2 == c1 || !c2.StartsWith("PWB9D.")) throw new Exception("UI Test: preset classic code did not change");
         SaveWindowPng(win, Path.Combine(outDir, "uitest_2_glass.png"), 1580, 960);
 
-        // Prompt parse -> set specific prompt text -> click parse
-        var tbPrompt = GetField<TextBox>(win, "_txtPrompt");
-        tbPrompt.Text = "4x3 三层古石神殿 尖顶 后门 无窗 帕鲁终端";
-        InvokeButton(win, "解析提示词到参数");
-        var pAfter = (BuildParams)typeof(MainWindow).GetField("_params", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(win)!;
-        if (pAfter.Material != "ancient" || pAfter.Floors != 3 || pAfter.DoorSide != "back" || pAfter.Windows || !pAfter.Palbox || pAfter.W != 4 || pAfter.D != 3)
-            throw new Exception($"UI Test: prompt merge mismatch material={pAfter.Material} floors={pAfter.Floors} door={pAfter.DoorSide} win={pAfter.Windows} palbox={pAfter.Palbox} w={pAfter.W} d={pAfter.D}");
+        GetField<Slider>(win, "_sldW").Value = 10;
+        GetField<Slider>(win, "_sldD").Value = 10;
+        var pAfter = GetField<BuildParams>(win, "_params");
         InvokeButton(win, "生成并复制蓝图码（推荐）");
         string c3 = Clipboard.GetText();
-        if (c3 == c2 || !c3.StartsWith("PWB9D.")) throw new Exception("UI Test: prompt parse copy did not change");
+        var furnished = Pwb9Codec.DecodeToCompact(c3);
+        if (!furnished.Types.Contains("CoolerPalFoodBox") || !furnished.Types.Contains("BaseCampWorkHard"))
+            throw new Exception("UI Test: missing template facilities: " + string.Join(",", furnished.Types));
 
         // Rotation button
         InvokeButton(win, "旋转视角 90°");
@@ -193,8 +208,8 @@ public static partial class Program
         InvokeButton(win, "生成并复制蓝图码（推荐）");
         string c5 = Clipboard.GetText();
         var singleBack = Pwb9Codec.DecodeToCompact(c5);
-        if (singleBack.Buildings.Count != 1 || singleBack.Types[0] != "Metal_foundation")
-            throw new Exception("UI Test: standalone Metal_foundation code mismatch");
+        if (singleBack.Buildings.Count != 1 || singleBack.Types[0] != "Metal_Foundation")
+            throw new Exception("UI Test: standalone Metal_Foundation code mismatch");
         SaveWindowPng(win, Path.Combine(outDir, "uitest_5_standalone_metal_found.png"), 1580, 960);
 
         // Metal house material test
@@ -228,14 +243,15 @@ public static partial class Program
         PreviewRenderer.SavePng(pyrComp, 0, Path.Combine(outDir, "uitest_7_pyramid_direct.png"), 1200, 860);
         PreviewRenderer.SavePng(flatComp, 0, Path.Combine(outDir, "uitest_7_flat_before.png"), 1200, 860);
 
-        // Floor height & automatic two-lane stairs test via prompt + height slider
         InvokeButton(win, "房屋模板生成");
-        tbPrompt.Text = "5x4 三层石屋 层高2格 平顶 带楼梯";
-        InvokeButton(win, "解析提示词到参数");
+        SelectTemplate("火柴盒");
+        GetField<Slider>(win, "_sldFloors").Value = 3;
+        GetField<Slider>(win, "_sldFloorH").Value = 2;
+        GetField<CheckBox>(win, "_chkStairs").IsChecked = true;
         PumpUi(100);
         var pH2 = (BuildParams)typeof(MainWindow).GetField("_params", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(win)!;
         if (pH2.FloorHeightGrids != 2 || !pH2.Stairs || pH2.Floors != 3 || pH2.W != 5 || pH2.D != 4)
-            throw new Exception($"UI Test: prompt floor height parse failed fhg={pH2.FloorHeightGrids} stairs={pH2.Stairs}");
+            throw new Exception("UI Test: template floor settings failed");
         var compH2 = GetField<CompactData?>(win, "_currentCompact")!;
         VerifyClosedPerimeter(compH2, pH2);
         VerifyStairLayout(compH2, pH2);
@@ -321,7 +337,8 @@ public static partial class Program
         InvokeButton(win, "① 分析参考图并生成近似蓝图");
         PumpUi(200);
         var planComp = GetField<CompactData?>(win, "_currentCompact")!;
-        if (planComp.Buildings.Count < 400 || planComp.Paints.Count < 50)
+        // Fixed 17×13 synthetic plan with one-grid walls and full paint coverage.
+        if (planComp.Buildings.Count != 337 || planComp.Paints.Count != planComp.Buildings.Count)
             throw new Exception($"UI Test: plan mode should generate multi-hall complex with paints, got n={planComp.Buildings.Count} p={planComp.Paints.Count} status={lblStatus.Text}");
         if (!GetField<TextBlock>(win, "_lblRefAnalysis").Text.Contains("俯视平面"))
             throw new Exception("UI Test: reference summary should show plan mode analysis");
@@ -358,7 +375,18 @@ public static partial class Program
 
         // v1.4.2 UI Test: switch style preset -> copy code; load a co-located-overlap blueprint file via UI
         InvokeButton(win, "房屋模板生成");
-        InvokeButton(win, "现代退台玻璃");
+        foreach (var preset in PlanTemplates.Presets.Values)
+        {
+            SelectTemplate(preset.Name);
+            var current = GetField<CompactData>(win, "_currentCompact");
+            var summary = GetField<TextBlock>(win, "_layoutSummary").Text;
+            Console.WriteLine(preset.Style + " lines=" + BaseLayout.Lines.Count(current.Types.Contains)
+                + " equipment=" + BaseLayout.Equipment.Count(item => current.Types.Contains(item.Id)));
+            if (!Generator.Validate(current).Ok || !current.Types.Contains("CoolerPalFoodBox"))
+                throw new Exception(preset.Name + " 设施布局失败 " + summary);
+            File.WriteAllText(Path.Combine(outDir, preset.Name + ".txt"), Pwb9Codec.EncodeCompact(current));
+        }
+        SelectTemplate("现代退台玻璃别墅");
         PumpUi(200);
         var modernComp = GetField<CompactData?>(win, "_currentCompact")!;
         if (!modernComp.Types.Contains("Glass_roof") || !modernComp.Types.Contains("Glass_wall"))
@@ -367,7 +395,7 @@ public static partial class Program
         string cStyleModern = Clipboard.GetText();
         if (!cStyleModern.StartsWith("PWB9D.")) throw new Exception("UI Test: modern style copy code invalid");
 
-        InvokeButton(win, "环海八庭堡");
+        SelectTemplate("环海八庭堡");
         PumpUi(200);
         var quadComp = GetField<CompactData?>(win, "_currentCompact")!;
         if (quadComp.Buildings.Count < 600)
@@ -409,7 +437,7 @@ public static partial class Program
             clipboard_ref_plan = cPlan,
             clipboard_style_modern = cStyleModern,
             clipboard_style_quad = cStyleQuad,
-            prompt_after = new { pAfter.Material, pAfter.Floors, pAfter.DoorSide, pAfter.Windows, pAfter.Palbox, pAfter.W, pAfter.D }
+            template_after = new { pAfter.Material, pAfter.Floors, pAfter.W, pAfter.D }
         };
         File.WriteAllText(Path.Combine(outDir, "uitest_result.json"), JsonSerializer.Serialize(result));
         win.Close();
@@ -788,7 +816,21 @@ public static partial class Program
         bool anyWaterBuilt = false;
         for (int i = 0; i < gwP; i++) for (int j = 0; j < gdP; j++) if (anP.PlanWater[i, j] && anP.PlanBuilt[i, j]) anyWaterBuilt = true;
         if (anyWaterBuilt) throw new Exception("Water cells must not overlap built hall cells");
-        if (resP.Compact.Paints.Count < 100 || resP.BuildingCount < 400)
+        if (ReferenceImageAnalyzer.Analyze(synPlan, "auto").ViewMode != "plan")
+            throw new Exception("彩色平面图被误判为立面");
+        var occupied = new HashSet<(int x,int y)>();
+        for (int x=0; x<gwP; x++)
+        for (int y=0; y<gdP; y++)
+            if (anP.PlanBuilt[x,y] || anP.PlanWater[x,y] || anP.PlanAccent![x,y]) occupied.Add((x,y));
+        var origin = occupied.OrderBy(p=>p.y).ThenBy(p=>p.x).First();
+        var actual = resP.Compact.Buildings.Where(row=>Catalog.Data.Items[resP.Compact.Types[(int)row[0]-1]].Role=="foundation")
+            .Select(row=>((int)row[1]/400+origin.x,(int)row[2]/400+origin.y));
+        if (!occupied.SetEquals(actual) || bpP.W != gwP || bpP.D != gdP)
+            throw new Exception("平面图地基或尺寸与识别网格不符");
+        if (Convert.ToInt32(PaintHelper.ParsePrompt("蓝墙金顶")["roof_color24"]) != 0xE9C42C ||
+            PaintHelper.ParsePrompt("金属金字塔").ContainsKey("roof_color24"))
+            throw new Exception("金顶颜色解析异常");
+        if (resP.Compact.Paints.Count < 100 || resP.BuildingCount < occupied.Count)
             throw new Exception($"Plan build too sparse: n={resP.BuildingCount} paints={resP.Compact.Paints.Count}");
         if (!Generator.Validate(resP.Compact).Ok) throw new Exception("Plan compact failed Validate");
         string refPCode = Pwb9Codec.EncodeCompact(resP.Compact);
@@ -975,9 +1017,53 @@ public static partial class Program
             Pwb9Codec.DecodeToCompact(Pwb9Codec.EncodeCompact(octagon));
             if (octagon.Types.Any(type => !Catalog.Data.Items.ContainsKey(type))) throw new Exception("无效材质 " + mat);
         }
+        var workshop = Generator.Build(new BuildParams { W=10, D=10, Floors=1, FloorHeightGrids=3 }).Compact;
+        var originalCode = Pwb9Codec.EncodeCompact(workshop);
+        var production = new[] { true, true, true };
+        var zoning = new BaseLayout(workshop, 35, true, production, 8, 1);
+        foreach (var item in zoning.Layout.Where(item=>BaseLayout.Lines.Contains(item.Site.Id)))
+        {
+            // The test room spans -200 through 3800 cm along each axis.
+            if (item.Width!=3 || item.Depth!=3 || item.Site.X<800 || item.Site.X>2800 ||
+                item.Site.Y<800 || item.Site.Y>2800)
+                throw new Exception("流水线与外墙净距不足一格");
+        }
+        var zonedCode = Pwb9Codec.EncodeCompact(zoning.Result);
+        var reopened = Pwb9Codec.DecodeToCompact(zonedCode);
+        if (zoning.Added != 13 || zoning.Virtual || originalCode != Pwb9Codec.EncodeCompact(workshop)
+            || !Generator.Validate(reopened).Ok || reopened.Anchor != workshop.Anchor
+            || reopened.Connections.Count != workshop.Connections.Count + 26
+            || new BaseLayout(reopened, 35, true, production, 8, 1).Added != 0)
+            throw new Exception("基地规划数量、连接或重复应用异常 " + string.Join(" ",zoning.Summary));
+        var limited = new BaseLayout(workshop, 5, false, production, 8, 1);
+        if (!limited.Virtual || limited.Layout.Any(item => item.Label.Length > 0 &&
+            !limited.Covered(item.Site.X, item.Site.Y))) throw new Exception("终端覆盖范围异常");
+        File.WriteAllText(Path.Combine(outDir, "workshop.txt"), zonedCode);
+        PreviewRenderer.SavePng(reopened, 0, Path.Combine(outDir, "workshop.png"), 1200, 900, true);
+        var towerOptions = new BuildParams {Style="pagoda",W=9,D=9,Floors=3,FloorHeightGrids=2,
+            Material="japanese",Roof="pyramid",Anchor="back_right",DoorSide="right",Palbox=true,FenceTerrace=true};
+        var towerCheck = Generator.Build(towerOptions).Compact;
+        var towerRoles = towerCheck.Buildings.GroupBy(row=>Catalog.Data.Items[towerCheck.Types[(int)row[0]-1]].Role)
+            .ToDictionary(group=>group.Key,group=>group.ToList());
+        if(towerRoles["palbox"].Count!=1 || towerRoles["fence"].Count==0 ||
+            !towerRoles["door_wall"].Any(r=>r[3]==0 && r[1]>0) ||
+            towerRoles["foundation"].Any(r=>r[2]>0 || r[1]>0))
+            throw new Exception("天守阁朝向、终端、围栏或外沿锚点异常");
+        File.WriteAllText(Path.Combine(outDir,"tower_options.txt"), Pwb9Codec.EncodeCompact(towerCheck));
         var templateWindow = new MainWindow();
+        var slot = GetField<ComboBox>(templateWindow,"_cbPaintSlot");
+        slot.SelectedIndex = 2;
+        templateWindow.ApplySlot(0xC45289);
+        var hexBox = GetField<TextBox>(templateWindow,"_txtPaintHex");
+        var paintedSlot = Pwb9Codec.DecodeToCompact(GetField<string>(templateWindow,"_currentCode"));
+        if (!hexBox.Text.Equals("C45289",StringComparison.OrdinalIgnoreCase) ||
+            !paintedSlot.Paints.Any(pair=>pair[1]==0xC45289))
+            throw new Exception("地基色槽未同步 HEX 或蓝图码");
+        templateWindow.ApplySlot(null);
+        if (hexBox.Text.Length != 0) throw new Exception("色槽未清空");
+        templateWindow.RestorePaint(false);
         var buttons = GetField<Dictionary<string, Button>>(templateWindow, "_templateButtons");
-        if (buttons.Count != 11) throw new Exception("模板数量异常");
+        if (buttons.Count != 21) throw new Exception("模板数量异常");
         foreach (var (key, button) in buttons)
         {
             var before = GetField<CompactData>(templateWindow, "_currentCompact");
@@ -985,7 +1071,14 @@ public static partial class Program
             var after = GetField<CompactData>(templateWindow, "_currentCompact");
             if (before == after || GetField<BuildParams>(templateWindow, "_params").Style != key ||
                 !Generator.Validate(after).Ok) throw new Exception("模板切换失败 " + key);
-            if (key is "sea_keep" or "lantern" or "prow" or "butterfly" or "harbor")
+            var anchor = after.Buildings[after.Anchor - 1];
+            if (anchor[1] != 0 || anchor[2] != 0 || anchor[3] != 0 ||
+                after.Buildings.Any(row => row[2] < 0 &&
+                    Catalog.Data.Items[after.Types[(int)row[0] - 1]].Role is "foundation" or "triangle_foundation"))
+                throw new Exception("模板锚点不在前沿 " + key);
+            Directory.CreateDirectory(Path.Combine(outDir,"Thumbnails"));
+            PreviewRenderer.SavePng(after,0,Path.Combine(outDir,"Thumbnails",key+".png"),440,304,thumbnail:true);
+            if (PlanTemplates.Presets.ContainsKey(key) || key is "sea_keep" or "lantern" or "prow" or "butterfly" or "station" or "pagoda" or "arena")
             {
                 if ((string)BuildParams.ParsePrompt(button.Content.ToString()!)["style"] != key)
                     throw new Exception("模板提示词错误 " + key);
@@ -1199,92 +1292,88 @@ public static partial class Program
         foreach (string file in files)
         {
             string baseName = Path.GetFileNameWithoutExtension(file);
-            // Same pipeline as MainWindow via shared ReferenceImageAnalyzer.GenerateApproximate
-            var bmp = ReferenceImageAnalyzer.LoadBitmapSource(file, 512);
-            string name = string.Join("_", (baseName + "_近似").Split(Path.GetInvalidFileNameChars()));
-            int ovFloors = 0, ovW = 0, ovD = 0;
-            string roofSel = "auto", matSel = "", viewSel = "auto";
-            int? manualRoofHex = null;
-            bool hasOverride = false;
-            if (ovDoc != null && ovDoc.RootElement.TryGetProperty(baseName, out var ov))
+            try
             {
-                hasOverride = true;
-                if (ov.TryGetProperty("floors", out var fEl)) ovFloors = fEl.GetInt32();
-                if (ov.TryGetProperty("w", out var wEl)) ovW = wEl.GetInt32();
-                if (ov.TryGetProperty("d", out var dEl)) ovD = dEl.GetInt32();
-                if (ov.TryGetProperty("roof", out var rEl)) roofSel = rEl.GetString() ?? "auto";
-                if (ov.TryGetProperty("material", out var mEl)) matSel = mEl.GetString() ?? "";
-                if (ov.TryGetProperty("view_mode", out var vmEl)) viewSel = vmEl.GetString() ?? "auto";
-                if (ov.TryGetProperty("roof_hex", out var rhEl)) manualRoofHex = PaintHelper.ParseHexColor(rhEl.GetString()!);
-            }
-            var firstPass = ReferenceImageAnalyzer.GenerateApproximate(bmp, name, viewSel, ovFloors, ovW, roofSel, true);
-            var a = firstPass.Analysis;
-            var bp = firstPass.Params;
-            var res = firstPass.Result;
-            string autoRoofHex = PaintHelper.ToHex(a.RoofColor24);
-            string autoMat = a.SuggestedMaterial;
-
-            bool needRebuild = manualRoofHex.HasValue || !string.IsNullOrEmpty(matSel) || (a.ViewMode != "plan" && ovD > 0);
-            if (manualRoofHex.HasValue) a.RoofColor24 = manualRoofHex.Value;
-            if (!string.IsNullOrEmpty(matSel)) bp.Material = matSel;
-            if (a.ViewMode != "plan" && ovD > 0) { bp.D = ovD; bp = BuildParams.Normalize(bp); }
-            if (needRebuild)
-            {
-                if (a.ViewMode == "sea_keep") res = Generator.BuildSeaKeep(bp, a);
-                else if (a.ViewMode == "plan")
+                // Same pipeline as MainWindow via shared ReferenceImageAnalyzer.GenerateApproximate
+                var bmp = ReferenceImageAnalyzer.LoadBitmapSource(file, 512);
+                string name = string.Join("_", (baseName + "_近似").Split(Path.GetInvalidFileNameChars()));
+                int ovFloors = 0, ovW = 0, ovD = 0;
+                string roofSel = "auto", matSel = "", viewSel = "auto";
+                int? manualRoofHex = null;
+                bool hasOverride = false;
+                if (ovDoc != null && ovDoc.RootElement.TryGetProperty(baseName, out var ov))
                 {
-                    res = PlanReconstructor.Build(a.PlanWidth, a.PlanDepth, a.PlanBuilt!, a.PlanWater!, a.PlanAccent!,
-                        bp.Material, bp.Floors, a.SuggestedFloorHeightGrids, bp.Roof,
-                        a.WallColor24, a.RoofColor24, a.FoundationColor24, a.WaterColor24 ?? 0x9CC2D7, a.AccentColor24 ?? 0xB03A2E, trim: a.TrimPlan);
+                    hasOverride = true;
+                    if (ov.TryGetProperty("floors", out var fEl)) ovFloors = fEl.GetInt32();
+                    if (ov.TryGetProperty("w", out var wEl)) ovW = wEl.GetInt32();
+                    if (ov.TryGetProperty("d", out var dEl)) ovD = dEl.GetInt32();
+                    if (ov.TryGetProperty("roof", out var rEl)) roofSel = rEl.GetString() ?? "auto";
+                    if (ov.TryGetProperty("material", out var mEl)) matSel = mEl.GetString() ?? "";
+                    if (ov.TryGetProperty("view_mode", out var vmEl)) viewSel = vmEl.GetString() ?? "auto";
+                    if (ov.TryGetProperty("roof_hex", out var rhEl)) manualRoofHex = PaintHelper.ParseHexColor(rhEl.GetString()!);
                 }
-                else
+                var firstPass = ReferenceImageAnalyzer.GenerateApproximate(bmp, name, viewSel, ovFloors, ovW, roofSel, true);
+                var a = firstPass.Analysis;
+                var bp = firstPass.Params;
+                var res = firstPass.Result;
+                string autoRoofHex = PaintHelper.ToHex(a.RoofColor24);
+                string autoMat = a.SuggestedMaterial;
+    
+                if (manualRoofHex.HasValue || !string.IsNullOrEmpty(matSel) || ovD > 0)
                 {
-                    res = ReferenceImageAnalyzer.BuildElevation(a, bp);
-                    PaintHelper.ApplyScheme(res.Compact, a.ToPaintScheme());
+                    if (manualRoofHex.HasValue) a.RoofColor24 = manualRoofHex.Value;
+                    var hints = new Dictionary<string,object>();
+                    if (!string.IsNullOrEmpty(matSel)) hints["material"] = matSel;
+                    if (a.ViewMode != "plan" && ovD > 0) hints["d"] = ovD;
+                    (a,res,bp) = ReferenceImageAnalyzer.GenerateApproximate(bmp,name,viewSel,ovFloors,ovW,roofSel,true,a,overrides:hints);
                 }
+                string code = Pwb9Codec.EncodeCompact(res.Compact);
+                string codePath = Path.Combine(codeDir, baseName + "_近似蓝图码.txt");
+                File.WriteAllText(codePath, code);
+                string cmpPath = Path.Combine(cmpDir, baseName + "_对比.png");
+                SaveReferenceComparisonPng(bmp, res.Compact, cmpPath, a);
+                items.Add(new Dictionary<string, object>
+                {
+                    ["name"] = baseName,
+                    ["source"] = file,
+                    ["wall_hex"] = PaintHelper.ToHex(a.WallColor24),
+                    ["roof_hex"] = PaintHelper.ToHex(a.RoofColor24),
+                    ["foundation_hex"] = PaintHelper.ToHex(a.FoundationColor24),
+                    ["wall_color24"] = a.WallColor24,
+                    ["roof_color24"] = a.RoofColor24,
+                    ["material"] = bp.Material,
+                    ["auto_material"] = autoMat,
+                    ["auto_roof_hex"] = autoRoofHex,
+                    ["roof"] = bp.Roof,
+                    ["peak_rise"] = Math.Round(a.PeakRiseRatio, 3),
+                    ["body_aspect"] = Math.Round(a.BodyAspect, 3),
+                    ["w"] = bp.W,
+                    ["d"] = bp.D,
+                    ["floors"] = bp.Floors,
+                    ["has_override"] = hasOverride,
+                    ["auto_roof"] = a.SuggestedRoof,
+                    ["auto_w"] = a.SuggestedW,
+                    ["auto_d"] = a.SuggestedD,
+                    ["auto_floors"] = a.SuggestedFloors,
+                    ["view_mode"] = a.ViewMode,
+                    ["buildings"] = res.BuildingCount,
+                    ["painted"] = res.Compact.Paints.Count,
+                    ["code"] = code,
+                    ["code_file"] = codePath,
+                    ["compare_png"] = cmpPath,
+                    ["summary"] = a.SummaryText(),
+                });
+                string sizeStr = a.ViewMode == "plan" ? $"{a.PlanWidth}x{a.PlanDepth}plan/{bp.Floors}fl" : $"{bp.W}x{bp.D}x{bp.Floors}";
+                Console.WriteLine($"REF_OK {baseName} ({a.ViewMode}): wall={PaintHelper.ToHex(a.WallColor24)} roof={PaintHelper.ToHex(a.RoofColor24)} roofType={bp.Roof} size={sizeStr} n={res.BuildingCount} painted={res.Compact.Paints.Count}");
             }
-            Generator.Validate(res.Compact);
-            string code = Pwb9Codec.EncodeCompact(res.Compact);
-            string codePath = Path.Combine(codeDir, baseName + "_近似蓝图码.txt");
-            File.WriteAllText(codePath, code);
-            string cmpPath = Path.Combine(cmpDir, baseName + "_对比.png");
-            SaveReferenceComparisonPng(bmp, res.Compact, cmpPath, a);
-            items.Add(new Dictionary<string, object>
+            catch (Exception ex)
             {
-                ["name"] = baseName,
-                ["source"] = file,
-                ["wall_hex"] = PaintHelper.ToHex(a.WallColor24),
-                ["roof_hex"] = PaintHelper.ToHex(a.RoofColor24),
-                ["foundation_hex"] = PaintHelper.ToHex(a.FoundationColor24),
-                ["wall_color24"] = a.WallColor24,
-                ["roof_color24"] = a.RoofColor24,
-                ["material"] = bp.Material,
-                ["auto_material"] = autoMat,
-                ["auto_roof_hex"] = autoRoofHex,
-                ["roof"] = bp.Roof,
-                ["peak_rise"] = Math.Round(a.PeakRiseRatio, 3),
-                ["body_aspect"] = Math.Round(a.BodyAspect, 3),
-                ["w"] = bp.W,
-                ["d"] = bp.D,
-                ["floors"] = bp.Floors,
-                ["has_override"] = hasOverride,
-                ["auto_roof"] = a.SuggestedRoof,
-                ["auto_w"] = a.SuggestedW,
-                ["auto_d"] = a.SuggestedD,
-                ["auto_floors"] = a.SuggestedFloors,
-                ["view_mode"] = a.ViewMode,
-                ["buildings"] = res.BuildingCount,
-                ["painted"] = res.Compact.Paints.Count,
-                ["code"] = code,
-                ["code_file"] = codePath,
-                ["compare_png"] = cmpPath,
-                ["summary"] = a.SummaryText(),
-            });
-            string sizeStr = a.ViewMode == "plan" ? $"{a.PlanWidth}x{a.PlanDepth}plan/{bp.Floors}fl" : $"{bp.W}x{bp.D}x{bp.Floors}";
-            Console.WriteLine($"REF_OK {baseName} ({a.ViewMode}): wall={PaintHelper.ToHex(a.WallColor24)} roof={PaintHelper.ToHex(a.RoofColor24)} roofType={bp.Roof} size={sizeStr} n={res.BuildingCount} painted={res.Compact.Paints.Count}");
+                items.Add(new Dictionary<string,object> { ["source"]=file, ["error"]=ex.Message });
+                Console.Error.WriteLine($"REF_FAILED {baseName} {ex.Message}");
+            }
         }
         File.WriteAllText(Path.Combine(outputDir, "refbatch_result.json"), JsonSerializer.Serialize(items, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
-        Console.WriteLine($"REFBATCH_OK cases={items.Count}");
+        if (items.Any(item=>item.ContainsKey("error"))) return 1;
         return 0;
     }
 
@@ -1372,6 +1461,7 @@ public static partial class Program
         return 0;
     }
 }
+
 
 
 

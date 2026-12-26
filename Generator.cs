@@ -1,4 +1,4 @@
-﻿using System.Text.RegularExpressions;
+using System.Text.RegularExpressions;
 
 namespace SBBPromptStudioApp;
 
@@ -29,13 +29,14 @@ public sealed class BuildParams
         raw ??= new BuildParams();
         string name = string.IsNullOrWhiteSpace(raw.Name) ? "AI House" : raw.Name.Trim();
         if (name.Length > 60) name = name[..60];
-        int minSize = raw.Style is "cloister" or "citadel" or "basilica" or "sea_keep" or "lantern" or "prow" or "butterfly" or "harbor" ? 7 : 1;
+        bool fixedPlan = PlanTemplates.Presets.ContainsKey(raw.Style ?? "");
+        int minSize = raw.Style is "arena" or "pagoda" or "cloister" or "citadel" or "basilica" or "sea_keep" or "lantern" or "prow" or "butterfly" or "station" or "harbor" ? 7 : 1;
         return new BuildParams
         {
             Name = name,
-            W = Math.Clamp(raw.W, minSize, 10),
-            D = Math.Clamp(raw.D, minSize, 10),
-            Floors = Math.Clamp(raw.Floors, 1, 8),
+            W = fixedPlan ? 12 : Math.Clamp(raw.W, minSize, 10),
+            D = fixedPlan ? 12 : Math.Clamp(raw.D, minSize, 10),
+            Floors = Math.Clamp(raw.Floors, 1, raw.Style == "arena" ? (Math.Clamp(Math.Min(raw.W,raw.D),7,10)-3)/2 : 8),
             FloorHeightGrids = Math.Clamp(raw.FloorHeightGrids, 1, 6),
             Stairs = raw.Stairs,
             Material = new[] { "wood", "stone", "metal", "ancient", "glass", "japanese", "sf" }.Contains(raw.Material) ? raw.Material : "stone",
@@ -45,7 +46,7 @@ public sealed class BuildParams
             FenceTerrace = raw.FenceTerrace,
             Palbox = raw.Palbox,
             Anchor = new[] { "front_left", "front_right", "back_left", "back_right" }.Contains(raw.Anchor) ? raw.Anchor : "front_left",
-            Style = new[] { "classic", "modern", "colonnade", "quad_platform", "cloister", "citadel", "basilica", "sea_keep", "lantern", "prow", "butterfly", "harbor" }.Contains(raw.Style) ? raw.Style : "classic",
+            Style = fixedPlan ? raw.Style! : new[] { "classic", "modern", "colonnade", "quad_platform", "cloister", "citadel", "basilica", "sea_keep", "lantern", "prow", "butterfly", "station", "arena", "pagoda", "harbor" }.Contains(raw.Style) ? raw.Style! : "classic",
         };
     }
 
@@ -53,7 +54,12 @@ public sealed class BuildParams
     {
         var outp = new Dictionary<string, object>();
         if (string.IsNullOrEmpty(text)) return outp;
-        string lower = text.ToLowerInvariant();
+        string lower = text.Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
+        lower = Regex.Replace(lower, @"[一二两三四五六七八九十](?=\s*(?:格|层|楼|乘|×|x))",
+            m => "零一二三四五六七八九十".IndexOf(m.Value.Replace("两", "二")).ToString());
+        lower = Regex.Replace(lower, @"\d{3,}", "99");
+        lower = Regex.Replace(lower, @"宽\s*(\d+)\s*格?[\s,]*(?:进深|深|长)\s*(\d+)", "$1x$2");
+        lower = Regex.Replace(lower, @"(?<=\d)\s*格?\s*乘以?\s*", "x");
 
         var dimMatch = Regex.Match(lower, @"(\d+)\s*x\s*(\d+)");
         if (!dimMatch.Success) dimMatch = Regex.Match(lower, @"(\d+)\s*×\s*(\d+)");
@@ -112,20 +118,23 @@ public sealed class BuildParams
         if (text.Contains("帕鲁终端") || text.Contains("终端") || text.Contains("帕鲁盒") || lower.Contains("palbox") || lower.Contains("terminal")) outp["palbox"] = true;
 
         // 层高格数（1格 = 325cm 墙高）：支持「层高3格」「挑高4格」「4格层高」「层高4米」
-        var fhGrid = Regex.Match(text, @"(?:层高|挑高)\s*(\d+)\s*格");
-        if (!fhGrid.Success) fhGrid = Regex.Match(text, @"(\d+)\s*格\s*(?:层高|挑高)");
+        var fhGrid = Regex.Match(lower, @"(?:层高|挑高)\s*(\d+)\s*格");
+        if (!fhGrid.Success) fhGrid = Regex.Match(lower, @"(\d+)\s*格\s*(?:层高|挑高)");
         if (fhGrid.Success)
         {
             outp["floor_height_grids"] = Math.Clamp(int.Parse(fhGrid.Groups[1].Value), 1, 6);
         }
         else
         {
-            var fhM = Regex.Match(text, @"(?:层高|挑高)\s*(\d+(?:\.\d+)?)\s*(?:米|m)");
+            var fhM = Regex.Match(lower, @"(?:层高|挑高)\s*(\d+(?:\.\d+)?)\s*(?:米|m)");
             if (fhM.Success && double.TryParse(fhM.Groups[1].Value, out double meters))
                 outp["floor_height_grids"] = Math.Clamp((int)Math.Round(meters * 100.0 / 325.0), 1, 6);
         }
         if (text.Contains("火柴盒")) outp["style"] = "classic";
         else if (text.Contains("八庭堡") || text.Contains("环海城堡")) outp["style"] = "sea_keep";
+        else if (text.Contains("竞技场")) outp["style"] = "arena";
+        else if (text.Contains("天守阁")) outp["style"] = "pagoda";
+        else if (text.Contains("星环基地") || text.Contains("星际基地")) outp["style"] = "station";
         else if (text.Contains("八角灯楼") || text.Contains("八角楼")) outp["style"] = "lantern";
         else if (text.Contains("舰艏") || text.Contains("船头大厅")) outp["style"] = "prow";
         else if (text.Contains("蝶翼馆")) outp["style"] = "butterfly";
@@ -143,6 +152,29 @@ public sealed class BuildParams
             outp["stairs"] = false;
         else if (text.Contains("楼梯") || lower.Contains("stair"))
             outp["stairs"] = true;
+        if (!outp.ContainsKey("style"))
+        {
+            if (Regex.IsMatch(lower, "八个?庭院|八瓣|海上堡垒|八座平台|海上城堡")) outp["style"] = "sea_keep";
+            else if (Regex.IsMatch(lower, "斗兽场|角斗场|环形看台")) outp["style"] = "arena";
+            else if (Regex.IsMatch(lower, "日式城堡|和风城堡|层层飞檐")) outp["style"] = "pagoda";
+            else if (Regex.IsMatch(lower, "空间站|太空站|环形科幻基地")) outp["style"] = "station";
+            else if (Regex.IsMatch(lower, "双塔|两座塔")) outp["style"] = "citadel";
+            else if (Regex.IsMatch(lower, "四合院|中庭|庭院|天井")) outp["style"] = "cloister";
+            else if (Regex.IsMatch(lower, "灯塔|八角塔")) outp["style"] = "lantern";
+        }
+        if (Regex.IsMatch(lower, "(?:不要|不带|不设|不需要|无)(?:围栏|栏杆|露台)")) outp["fence_terrace"] = false;
+        if (Regex.IsMatch(lower, "(?:不要|不带|不设|不需要|无)(?:帕鲁)?(?:终端|盒)")) outp["palbox"] = false;
+        if (Regex.IsMatch(lower, "(?:不带|不设|不需要|不开)窗")) outp["windows"] = false;
+        foreach (var (key,preset) in PlanTemplates.Presets)
+        {
+            if (!text.Contains(preset.Name)) continue;
+            outp["style"]=key;
+            outp.TryAdd("material",preset.Material);
+            outp.TryAdd("floors",preset.Floors);
+            outp.TryAdd("floor_height_grids",preset.FloorHeightGrids);
+            outp.TryAdd("stairs",false);
+            break;
+        }
         return outp;
     }
 
@@ -222,9 +254,41 @@ public static partial class Generator
         return Math.Abs(r) < 0.0005 ? 0 : r;
     }
 
+    public static void SetEdgeAnchor(CompactData data, string corner)
+    {
+        bool back = corner.StartsWith("back", StringComparison.Ordinal);
+        bool right = corner.EndsWith("right", StringComparison.Ordinal);
+        var foundations = data.Buildings.Select((row, index) => (row, index))
+            .Where(piece => Catalog.Data.Items.TryGetValue(data.Types[(int)piece.row[0] - 1], out var item)
+                && item.Role is "foundation" or "triangle_foundation")
+            .OrderBy(piece => piece.row[3])
+            .ThenBy(piece => back ? -piece.row[2] : piece.row[2])
+            .ThenBy(piece => right ? -piece.row[1] : piece.row[1]);
+        foreach (var piece in foundations)
+        {
+            BlueprintEditor.SetAnchorAndRebase(data, piece.index + 1);
+            break;
+        }
+    }
     public static BuildResult Build(BuildParams rawParams)
     {
+        var normalized = BuildParams.Normalize(rawParams);
+        var res = BuildCore(normalized);
+        if (normalized.Style is not ("classic" or "modern" or "colonnade" or "quad_platform"))
+            ApplyLandmarkOptions(res, normalized);
+        // Rebuild the saved-connection graph to match native Palworld adjacency (see NativeLinks.cs):
+        // fixes isolated slabs ("support gate blocked all remaining candidates") and flattens the
+        // unlock waves back into physical build order (upper-floor walls were built before their support).
+        SetEdgeAnchor(res.Compact, normalized.Anchor);
+        NativeLinks.Rebuild(res.Compact);
+        res.ConnectionCount = res.Compact.Connections.Count;
+        return res;
+    }
+
+    private static BuildResult BuildCore(BuildParams rawParams)
+    {
         var p = BuildParams.Normalize(rawParams);
+        if (PlanTemplates.Presets.ContainsKey(p.Style)) return PlanTemplates.Build(p);
         if (p.Style != "classic")
             return BuildStyledTemplate(p);
         var types = new List<string>();
@@ -609,6 +673,7 @@ public static partial class Generator
         return (true, null);
     }
 }
+
 
 
 

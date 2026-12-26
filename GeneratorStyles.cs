@@ -77,7 +77,9 @@ public static partial class Generator
 
     private static BuildResult BuildStyledTemplate(BuildParams p) => p.Style switch
     {
-        "cloister" or "citadel" or "basilica" or "lantern" or "prow" or "butterfly" or "harbor" => BuildLandmark(p),
+        "cloister" or "citadel" or "basilica" or "lantern" or "prow" or "butterfly" or "station" or "harbor" => BuildLandmark(p),
+        "arena" => BuildArena(p),
+        "pagoda" => BuildPagoda(p),
         "sea_keep" => BuildSeaKeep(p),
         "modern" => BuildModernTerrace(p),
         "colonnade" => BuildColonnadeVeranda(p),
@@ -622,6 +624,7 @@ public static partial class Generator
         return ctx.Finish("front_left", 325);
     }
 }
+
 
 
 

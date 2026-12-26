@@ -1,4 +1,4 @@
-﻿using System.Windows.Media;
+using System.Windows.Media;
 using System.Text.RegularExpressions;
 
 namespace SBBPromptStudioApp;
@@ -69,7 +69,7 @@ public static class PaintHelper
     {
         var outp = new Dictionary<string, object>();
         if (string.IsNullOrWhiteSpace(text)) return outp;
-        string s = text;
+        string s = Regex.Replace(text, @"金色?(?=\s*(?:的\s*)?(?:屋顶|房顶|顶|外墙|墙|地基))", "金黄");
 
         if (s.Contains("无涂色") || s.Contains("不要涂色") || s.Contains("取消涂色") || s.Contains("不涂色"))
         {

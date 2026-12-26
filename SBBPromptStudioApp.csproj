@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>SBBPromptStudio</AssemblyName>
     <RootNamespace>SBBPromptStudioApp</RootNamespace>
-    <Version>1.9.0</Version>
+    <Version>2.0.9</Version>
     <Product>SBB Prompt Studio</Product>
     <Company>MuMu</Company>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -16,9 +16,11 @@
 
   <ItemGroup>
     <EmbeddedResource Include="catalog_data.json" />
+    <EmbeddedResource Include="Plans/*.png;Thumbnails/*.png" />
   </ItemGroup>
 
 </Project>
+
 
 
 

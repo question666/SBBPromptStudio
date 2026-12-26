@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -12,6 +12,11 @@ public sealed partial class MainWindow
 
     private void EditReferenceGrid()
     {
+        if (SelectedTag(_cbRefViewMode) == "heightmap")
+        {
+            SetStatus("分层高度图请直接修改原图的灰阶后重新加载。", true);
+            return;
+        }
         if (_refBitmap == null) { SetStatus("请先载入平面图。", true); return; }
         try
         {

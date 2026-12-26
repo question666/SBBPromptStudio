@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -103,11 +103,17 @@ public static class Catalog
         return null;
     }
 
-    /// <summary>Return canonical official BuildObjectId key stored in Items dictionary.</summary>
-    public static string? CanonicalKey(string id)
-    {
-        foreach (var kv in Data.Items)
-            if (string.Equals(kv.Key, id, StringComparison.OrdinalIgnoreCase)) return kv.Key;
-        return null;
-    }
+    // SBB compares the displayed FName case-sensitively during preview and dispatch.
+    private static readonly Dictionary<string, string> DisplayNames = System.Linq.Enumerable.ToDictionary(
+        new[] { "Stone_Foundation", "Stone_Roof", "Stone_Stair", "SF_Pillars", "Metal_Foundation" },
+        name => name, StringComparer.OrdinalIgnoreCase);
+
+    private static readonly Lazy<Dictionary<string, string>> BuildNames = new(() =>
+        System.Linq.Enumerable.ToDictionary(Data.Items.Keys, key => key, ExportName, StringComparer.OrdinalIgnoreCase));
+
+    public static string? CanonicalKey(string id) =>
+        BuildNames.Value.TryGetValue(id, out var name) ? name : null;
+
+    public static string ExportName(string id) =>
+        DisplayNames.TryGetValue(id, out var name) ? name : id;
 }

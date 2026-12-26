@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
@@ -57,7 +57,7 @@ public static class Pwb9Codec
             w.WriteStartObject();
             w.WriteNumber("v", c.V);
             w.WriteStartArray("t");
-            foreach (var t in c.Types) w.WriteStringValue(t);
+            foreach (var t in c.Types) w.WriteStringValue(Catalog.ExportName(t));
             w.WriteEndArray();
 
             w.WriteStartArray("b");
@@ -399,3 +399,4 @@ public static class Pwb9Codec
         return w.Finish();
     }
 }
+

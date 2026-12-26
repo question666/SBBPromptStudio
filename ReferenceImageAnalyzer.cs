@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -29,7 +29,10 @@ public sealed class ReferenceAnalysisResult
     public string ViewMode { get; set; } = "elevation";
     public int? AccentColor24 { get; set; }
     public int? WaterColor24 { get; set; }
+    internal string? SuggestedStyle { get; set; }
     internal double[]? Skyline { get; set; }
+    internal int[,]? Levels { get; set; }
+    internal Dictionary<(int,int),int>? Cuts { get; set; }
     public bool TrimPlan { get; set; }
     public int PlanWidth { get; set; }
     public int PlanDepth { get; set; }
@@ -106,6 +109,8 @@ public sealed class ReferenceAnalysisResult
         });
     }
 
+    internal ReferenceAnalysisResult CopyForGeneration() => (ReferenceAnalysisResult)MemberwiseClone();
+
     public HousePaintScheme ToPaintScheme()
     {
         return new HousePaintScheme
@@ -129,6 +134,8 @@ public static partial class ReferenceImageAnalyzer
 
     public static BitmapSource ResizeSource(BitmapSource src, int maxDim = 256)
     {
+        if (maxDim >= 120 && src.PixelWidth == src.PixelHeight && src.PixelWidth % 12 == 0)
+            maxDim -= maxDim % 12;
         double scale = Math.Min(1.0, maxDim / (double)Math.Max(src.PixelWidth, src.PixelHeight));
         BitmapSource resized = scale < 1.0
             ? new TransformedBitmap(src, new ScaleTransform(scale, scale))
@@ -144,32 +151,67 @@ public static partial class ReferenceImageAnalyzer
     /// </summary>
     public static (ReferenceAnalysisResult Analysis, BuildResult Result, BuildParams Params) GenerateApproximate(
         BitmapSource image, string name, string viewMode = "auto", int overrideFloors = 0, int overrideW = 0,
-        string roofSel = "auto", bool paint = true, ReferenceAnalysisResult? editedPlan = null)
+        string roofSel = "auto", bool paint = true, ReferenceAnalysisResult? editedPlan = null, string? prompt = null, Dictionary<string, object>? overrides = null)
     {
-        var a = editedPlan ?? Analyze(image, viewMode, overrideW);
+        var a = editedPlan?.CopyForGeneration() ?? Analyze(image, viewMode, overrideW);
+        var colors = PaintHelper.ParsePrompt(prompt);
+        if (colors.TryGetValue("wall_color24", out var wall)) a.WallColor24 = Convert.ToInt32(wall);
+        if (colors.TryGetValue("roof_color24", out var roof)) a.RoofColor24 = Convert.ToInt32(roof);
+        if (colors.TryGetValue("foundation_color24", out var foundation)) a.FoundationColor24 = Convert.ToInt32(foundation);
         var bp = a.ToBuildParams(name, overrideFloors, overrideW, roofSel == "pyramid", roofSel == "flat");
         BuildResult res;
-        if (a.ViewMode == "sea_keep")
+        var hints = BuildParams.ParsePrompt(prompt);
+        if (overrides != null)
+            foreach (var pair in overrides) hints[pair.Key] = pair.Value;
+        if (a.SuggestedStyle != null) hints.TryAdd("style",a.SuggestedStyle);
+        bool useTemplate = hints.ContainsKey("style");
+        if (hints.Count > 0) bp = BuildParams.Merge(bp, hints);
+        if (useTemplate && bp.Style != "sea_keep")
+        {
+            res = Generator.Build(bp);
+            if (paint) PaintHelper.ApplyScheme(res.Compact, a.ToPaintScheme());
+        }
+        else if (a.ViewMode == "sea_keep" || bp.Style == "sea_keep")
         {
             bp.Style = "sea_keep";
-            bp.W = a.SuggestedW;
-            bp.D = a.SuggestedD;
+            if (!hints.ContainsKey("w")) bp.W = a.SuggestedW;
+            if (!hints.ContainsKey("d")) bp.D = a.SuggestedD;
             res = Generator.BuildSeaKeep(bp, a);
+            Generator.ApplyLandmarkOptions(res,bp);
             if (!paint) res.Compact.Paints.Clear();
         }
         else if (a.ViewMode == "plan")
         {
+            int[,]? extra = null;
+            if (a.Levels != null)
+            {
+                extra = new int[a.PlanWidth, a.PlanDepth];
+                for (int x = 0; x < a.PlanWidth; x++)
+                for (int y = 0; y < a.PlanDepth; y++)
+                {
+                    int floors = Math.Max(1, (int)Math.Round(a.Levels[x,y] * bp.Floors / (double)a.SuggestedFloors));
+                    extra[x,y] = (floors - bp.Floors) * bp.FloorHeightGrids;
+                }
+            }
             res = PlanReconstructor.Build(
                 a.PlanWidth, a.PlanDepth, a.PlanBuilt!, a.PlanWater!, a.PlanAccent!,
-                bp.Material, bp.Floors, a.SuggestedFloorHeightGrids, bp.Roof,
+                bp.Material, bp.Floors, bp.FloorHeightGrids, bp.Roof,
                 a.WallColor24, a.RoofColor24, a.FoundationColor24,
-                a.WaterColor24 ?? 0x9CC2D7, a.AccentColor24 ?? 0xB03A2E, trim: a.TrimPlan);
+                a.WaterColor24 ?? 0x9CC2D7, a.AccentColor24 ?? 0xB03A2E, extraCourses: extra, windows: bp.Windows, trim: a.TrimPlan, storeys: extra != null, stairs: extra != null && bp.Stairs, cuts: a.Cuts?.Count > 0 ? a.Cuts : null);
             if (!paint) res.Compact.Paints.Clear();
         }
         else
         {
             res = BuildElevation(a, bp);
             PaintHelper.ApplyScheme(res.Compact, paint ? a.ToPaintScheme() : new HousePaintScheme { Enabled = false });
+        }
+        Generator.SetEdgeAnchor(res.Compact, bp.Anchor);
+        NativeLinks.Rebuild(res.Compact);
+        res.ConnectionCount = res.Compact.Connections.Count;
+        if (a.ViewMode == "plan" && !useTemplate)
+        {
+            bp.W = a.PlanWidth;
+            bp.D = a.PlanDepth;
         }
         var validation = Generator.Validate(res.Compact);
         if (!validation.Ok) throw new InvalidOperationException(validation.Error);
@@ -192,6 +234,7 @@ public static partial class ReferenceImageAnalyzer
             return Color.FromArgb(px[o + 3], px[o + 2], px[o + 1], px[o]);
         }
 
+        if (viewMode == "heightmap") return ReadHeightPlan(Pix, w, h);
         // 1. Estimate background from 4 corners (6% square patches)
         int patch = Math.Max(2, Math.Min(w, h) / 16);
         var bgSamples = new List<Color>();
@@ -209,6 +252,7 @@ public static partial class ReferenceImageAnalyzer
         // Viewpoint classification: top-down white-on-white architectural/base plans vs single-house front elevations.
         // Proven on real plan sample (local std 14.4, dark 0.077, corner lum 232.6) vs 7 elevation references (std 5~10.3, dark >=0.16, corner <=216).
         double stdMean = 0, darkFrac = 0;
+        int poolPixels = 0, brightWindows = 0;
         {
             var ps = new double[(h + 1) * (w + 1)];
             var ps2 = new double[(h + 1) * (w + 1)];
@@ -221,6 +265,8 @@ public static partial class ReferenceImageAnalyzer
                     Color c = Pix(x, y);
                     double l = c.R * 0.299 + c.G * 0.587 + c.B * 0.114;
                     if (l < 165) darkCnt++;
+                    if (c.B > 180 && c.B-c.R > 25 && c.G > c.R && c.G < c.B) poolPixels++;
+                    if (c.B > 170 && c.B-c.R > 80 && c.G > 120) brightWindows++;
                     rs += l; rs2 += l * l;
                     ps[(y + 1) * (w + 1) + (x + 1)] = ps[y * (w + 1) + (x + 1)] + rs;
                     ps2[(y + 1) * (w + 1) + (x + 1)] = ps2[y * (w + 1) + (x + 1)] + rs2;
@@ -253,7 +299,7 @@ public static partial class ReferenceImageAnalyzer
         }
         var ink = viewMode == "elevation" ? null : ExtractInk(Pix, w, h, bgLum, transparentBg);
         bool isPlan = viewMode == "plan" || (viewMode != "elevation" &&
-            (ink != null || bgLum >= 220 && darkFrac <= 0.13 && stdMean >= 11.0));
+            (ink != null || bgLum >= 220 && darkFrac <= 0.13 && (stdMean >= 11.0 || poolPixels > w*h*0.035)));
         if (isPlan)
             return AnalyzePlan(Pix, w, h, planWidthOverride, stdMean, ink, allowEmpty);
 
@@ -557,6 +603,31 @@ public static partial class ReferenceImageAnalyzer
             SuggestedFloorHeightGrids = subWDefault,
             ViewMode = "elevation",
         };
+        if (viewMode == "auto" && bgLum < 55 && brightWindows > w*h*0.002 && w >= 120)
+        {
+            // Ignore preview captions and look for two raised wings with a lower connecting roof.
+            int[] profile = new int[24];
+            for (int k=0; k<profile.Length; k++)
+            {
+                int x=(2*k+1)*w/48;
+                int y=h/16;
+                while (y<h && !IsFg(x,y)) y++;
+                profile[k]=y;
+            }
+            int left=Array.IndexOf(profile,profile[4..12].Min(),4,8);
+            int right=Array.IndexOf(profile,profile[12..20].Min(),12,8);
+            if (right-left>=4 && profile[right]<h*0.45 && profile[left]<h*0.45 &&
+                profile[left..right].Max() > Math.Max(profile[left],profile[right])+h*0.065)
+            {
+                res.SuggestedStyle="citadel";
+                res.SuggestedW=9;
+                res.SuggestedD=8;
+                res.SuggestedFloors=2;
+                res.SuggestedMaterial="stone";
+                res.Notes.Add("检测到双峰立面与亮窗，按双塔堡近似生成。可选正面外观取消模板拟合。");
+                return res;
+            }
+        }
         if (stepped) res.Notes.Add("已按立面轮廓分段重建挑高空间，进深为估算值，无内部楼梯。");
         else res.Notes.Add($"参考图默认层高按 {subWDefault} 格墙（{subWDefault * 3.25:0.##}m，与房屋模板默认一致）生成，多层间自动建双排楼梯；可在生成后切回「房屋模板生成」改层高或尺寸。");
         if (Math.Sqrt(bestMatD) > 45)
@@ -694,7 +765,7 @@ public static partial class ReferenceImageAnalyzer
             SuggestedFloorHeightGrids = 2,
             PlanWidth = gw,
             PlanDepth = gd,
-            TrimPlan = ink != null,
+            TrimPlan = true,
             PlanBuilt = builtW,
             PlanWater = waterW,
             PlanAccent = accentW,

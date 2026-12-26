@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Media;
@@ -70,7 +70,7 @@ public static class PreviewRenderer
         => (a.X + b.X + c.X + a.Y + b.Y + c.Y) / 3.0;
 
     public static DrawingImage RenderDrawing(CompactData compact, int rotationQuarterTurns, double width, double height, int highlightIndex = 0, bool ghostRoof = false,
-        IReadOnlySet<int>? selected = null, Dictionary<int, Point>? projected = null)
+        IReadOnlySet<int>? selected = null, Dictionary<int, Point>? projected = null, bool thumbnail = false)
     {
         rotationQuarterTurns = ((rotationQuarterTurns % 4) + 4) % 4;
         double angle = rotationQuarterTurns * Math.PI / 2.0;
@@ -177,9 +177,9 @@ public static class PreviewRenderer
         {
             dc.DrawRectangle(new SolidColorBrush(BgColor), null, new Rect(0, 0, width, height));
             double spanX = Math.Max(1, maxX - minX), spanY = Math.Max(1, maxY - minY);
-            double pad = 44;
+            double pad = thumbnail ? 12 : 44;
             double scale = Math.Min((width - pad * 2) / spanX, (height - pad * 2 - 20) / spanY);
-            scale = Math.Clamp(scale, 0.05, 2.0);
+            scale = Math.Clamp(scale, 0.001, 2.0);
             double offX = (width - spanX * scale) / 2.0 - minX * scale;
             double offY = (height - spanY * scale) / 2.0 - minY * scale + 8;
 
@@ -319,6 +319,7 @@ public static class PreviewRenderer
                 }
             }
 
+            if (!thumbnail)
             foreach (var ap in anchorPoints)
             {
                 // p2[7] is top corner of anchor foundation; draw ring on ground front corner and label
@@ -331,7 +332,7 @@ public static class PreviewRenderer
             var tb = new FormattedText("SBB Prompt Studio  ·  金色圆点标记锚点角地基位置（点击画面或按钮旋转）",
                 CultureInfo.GetCultureInfo("zh-CN"), FlowDirection.LeftToRight,
                 new Typeface("Microsoft YaHei UI"), 13, new SolidColorBrush(Color.FromRgb(0xB8, 0xC7, 0xD9)), 1.0);
-            dc.DrawText(tb, new Point(16, 12));
+            if (!thumbnail) dc.DrawText(tb, new Point(16, 12));
         }
 
         var drawing = new DrawingImage(visual.Drawing);
@@ -424,9 +425,9 @@ public static class PreviewRenderer
         };
     }
 
-    public static void SavePng(CompactData compact, int rotationQuarterTurns, string filePath, int width = 1200, int height = 900, bool ghostRoof = false)
+    public static void SavePng(CompactData compact, int rotationQuarterTurns, string filePath, int width = 1200, int height = 900, bool ghostRoof = false, bool thumbnail = false)
     {
-        var img = RenderDrawing(compact, rotationQuarterTurns, width, height, 0, ghostRoof);
+        var img = RenderDrawing(compact, rotationQuarterTurns, width, height, 0, ghostRoof, thumbnail:thumbnail);
         var vis = new DrawingVisual();
         using (var dc = vis.RenderOpen())
         {
